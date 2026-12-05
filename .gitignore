@@ -1,0 +1,19 @@
+# Build output
+build/
+*.apk
+
+# Secrets / signing
+*.jks
+keystore/
+*.keystore
+local.properties
+
+# Android SDK / IDE
+.idea/
+*.iml
+.gradle/
+captures/
+
+# OS
+.DS_Store
+Thumbs.db
