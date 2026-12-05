@@ -34,7 +34,7 @@
 
 ## 作者
 
-桃汐 (Taoxi) · Indie Developer
+Taoxi · Indie Developer
 
 ## License
 
