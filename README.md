@@ -34,7 +34,7 @@
 
 ## 作者
 
-Taoxi · Indie Developer
+Taoxi
 
 ## License
 
