@@ -1,5 +1,7 @@
 # Owner Toolbox
 
+[⬇️ 下载最新版 APK](https://github.com/taoxio/owner-toolbox/releases/latest)
+
 一个 Android 应用管理工具：用设备所有者（Device Owner）的能力管理自己手机上的应用。
 
 ## 功能
@@ -21,10 +23,10 @@
 
 ## 安装
 
-从 [Releases](https://github.com/chenjiayuchen76-ctrl/owner-toolbox/releases) 下载 APK 安装。
+打开 [Releases](https://github.com/taoxio/owner-toolbox/releases/latest)，下载最新的 `OwnerToolbox-x.y.z.apk`，允许「安装未知应用」后安装。
 
 - 最低 Android 6.0
-- 未签名/自签名，安装时如提示风险，请自行确认来源
+- 自签名（非商店渠道），安装时如提示风险，请自行确认来源
 
 ## 免责声明
 
