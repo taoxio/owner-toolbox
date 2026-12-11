@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.permissiontoolbox"
+    android:versionCode="94"
+    android:versionName="2.2.13">
+
+    <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="36" />
+
+    <uses-permission android:name="com.rosan.dhizuku.permission.API" />
+    <!-- Shizuku：声名后 Shizuku 才会把 binder 推给我们 -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+    <!-- 需要列出所有已安装应用供用户选择 -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- 用于在 App 数据之外保存"曾设置过保护"的标记，防止清除数据绕过密码 -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- Android 10 及以下写标记文件需要 -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <!-- 静默安装 / 静默卸载：作为 Device Owner 持有，调用 PackageInstaller 时不弹确认框 -->
+    <uses-permission android:name="android.permission.INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.DELETE_PACKAGES" />
+
+    <queries>
+        <package android:name="com.rosan.dhizuku" />
+        <package android:name="moe.shizuku.privileged.api" />
+    </queries>
+
+    <application
+        android:label="Owner Toolbox"
+        android:icon="@drawable/ic_launcher"
+        android:allowBackup="false"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:supportsRtl="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="Owner Toolbox">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 自救面板：exported=false，普通 App 拉不起，只能由 root shell 唤起：
+             su -c 'am start -n io.github.permissiontoolbox/.Rescue'
+             独立进程 :rescue，主界面崩溃时仍可用 -->
+        <activity
+            android:name=".Rescue"
+            android:exported="false"
+            android:process=":rescue"
+            android:excludeFromRecents="true"
+            android:label="自救面板">
+        </activity>
+
+        <!-- Shizuku 客户端入口（API 库要求声明，Shizuku 用它把 binder 递给本 app） -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="io.github.permissiontoolbox.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <!-- 静默安装/卸载的结果回调 -->
+        <receiver
+            android:name=".InstallResultReceiver"
+            android:exported="false" />
+
+        <!-- 空壳设备管理组件：只有哪天让本 App 自己当 Device Owner 时才用得上，
+             平时不激活、不显示。方案见 PLAN-self-do.md。 -->
+        <receiver
+            android:name=".SelfAdmin"
+            android:permission="android.permission.BIND_DEVICE_ADMIN"
+            android:exported="true">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

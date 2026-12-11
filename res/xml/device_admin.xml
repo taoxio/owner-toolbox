@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 仅当 Owner Toolbox 自己当 Device Owner 时才用得到；平时不激活，不影响现有功能。
+     对应方案见 PLAN-self-do.md 第 4 节。
+
+     support-transfer-ownership 是"允许把自己作为设备所有者转移目标"的声明。
+     没有这一行，DPM.transferOwnership() 会直接抛：
+       java.lang.IllegalArgumentException: Provided target does not support ownership transfer
+-->
+<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
+    <support-transfer-ownership />
+
+    <uses-policies>
+        <force-lock />
+        <wipe-data />
+        <disable-camera />
+        <limit-password />
+        <watch-login />
+        <encrypted-storage />
+    </uses-policies>
+</device-admin>

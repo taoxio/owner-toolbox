@@ -1,0 +1,34 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -e
+cd "$(dirname "$0")"
+echo "[$(date +%H:%M:%S)] build 开始"
+rm -rf build/classes build/classes.jar build/dex build/classes.dex build/app.apk build/UninstallLock.apk
+mkdir -p build/classes build/dex
+javac -encoding UTF-8 -source 8 -target 8 -bootclasspath lib/android.jar \
+  -classpath lib/shizuku-api.jar:lib/shizuku-provider.jar:lib/shizuku-aidl.jar:lib/shizuku-shared.jar \
+  -d build/classes $(find src -name "*.java")
+echo "[$(date +%H:%M:%S)] javac 通过"
+python3 -c "
+import zipfile, os
+z = zipfile.ZipFile('build/classes.jar', 'w', zipfile.ZIP_DEFLATED)
+for root, _, files in os.walk('build/classes'):
+    for f in files:
+        p = os.path.join(root, f)
+        z.write(p, os.path.relpath(p, 'build/classes'))
+z.close()
+"
+java -Xmx1500m -cp lib/r8.jar com.android.tools.r8.D8 --min-api 23 \
+  --lib lib/android.jar --output build/dex \
+  build/classes.jar lib/shizuku-api.jar lib/shizuku-provider.jar lib/shizuku-aidl.jar lib/shizuku-shared.jar
+echo "[$(date +%H:%M:%S)] dex 完成（D8）"
+aapt package -f -M apk/AndroidManifest.xml -S res -I lib/android.jar -F build/app.apk
+python3 -c "
+import zipfile
+with zipfile.ZipFile('build/app.apk','a',zipfile.ZIP_DEFLATED) as z:
+    z.write('build/dex/classes.dex','classes.dex')
+"
+echo "[$(date +%H:%M:%S)] 打包完成"
+apksigner sign --ks keystore/quanjiajiang.jks --ks-pass pass:QuanjiaJiang2026@ToolboxKey --key-pass pass:QuanjiaJiang2026@ToolboxKey \
+  --ks-key-alias quanjiajiang --min-sdk-version 23 --out build/UninstallLock.apk build/app.apk
+echo "[$(date +%H:%M:%S)] 签名完成"
+ls -l build/UninstallLock.apk

@@ -1,19 +1,27 @@
-# Build output
+# 构建产物
 build/
 *.apk
+*.apks
+*.dex
+*.class
+classes.jar
 
-# Secrets / signing
+# 依赖二进制（见 lib/README.md）
+lib/*.jar
+lib/*.aar
+lib/aar/
+
+# 签名密钥（绝不入库）
 *.jks
-keystore/
 *.keystore
+keystore/
 local.properties
 
-# Android SDK / IDE
+# IDE / 系统
 .idea/
 *.iml
 .gradle/
 captures/
-
-# OS
 .DS_Store
 Thumbs.db
+*.log
