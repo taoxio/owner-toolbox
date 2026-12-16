@@ -28,7 +28,16 @@ with zipfile.ZipFile('build/app.apk','a',zipfile.ZIP_DEFLATED) as z:
     z.write('build/dex/classes.dex','classes.dex')
 "
 echo "[$(date +%H:%M:%S)] 打包完成"
-apksigner sign --ks keystore/quanjiajiang.jks --ks-pass pass:QuanjiaJiang2026@ToolboxKey --key-pass pass:QuanjiaJiang2026@ToolboxKey \
+# 签名密码不写死：优先环境变量 KS_PASS，其次 keystore/password.txt（都不入 git）
+if [ -z "$KS_PASS" ] && [ -f keystore/password.txt ]; then
+  KS_PASS="$(tr -d '\r\n' < keystore/password.txt)"
+fi
+if [ -z "$KS_PASS" ]; then
+  echo "缺少签名密码：设置环境变量 KS_PASS，或把密码写进 keystore/password.txt" >&2
+  exit 1
+fi
+export KS_PASS
+apksigner sign --ks keystore/quanjiajiang.jks --ks-pass env:KS_PASS --key-pass env:KS_PASS \
   --ks-key-alias quanjiajiang --min-sdk-version 23 --out build/UninstallLock.apk build/app.apk
 echo "[$(date +%H:%M:%S)] 签名完成"
 ls -l build/UninstallLock.apk
