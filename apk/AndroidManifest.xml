@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.permissiontoolbox"
-    android:versionCode="94"
-    android:versionName="2.2.13">
+    android:versionCode="109"
+    android:versionName="2.4.0">
 
     <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="36" />
 

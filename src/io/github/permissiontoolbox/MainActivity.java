@@ -41,7 +41,7 @@ public class MainActivity extends Activity {
 
     private static final String TAG = "UL";
     // 构建标记：用于溯源，请勿移除
-    static final String BUILD_TAG = "PT-2.2.13-20261206-taoxi";
+    static final String BUILD_TAG = "PT-2.4.0-20261216-taoxi";
     private static final String SCOPE_PKG_ACCESS = "delegation-package-access";
     private static final String SCOPE_BLOCK_UNINSTALL = "delegation-block-uninstall";
     private static final String SCOPE_PERMISSION_GRANT = "delegation-permission-grant";
@@ -65,6 +65,7 @@ public class MainActivity extends Activity {
 
     private final Set<String> selected = new HashSet<>();
     private final List<String[]> apps = new ArrayList<>();
+    private final Map<String, Integer> dangerCounts = new HashMap<>();
     private final Map<String, TextView> rows = new HashMap<>();
 
     private LinearLayout listBox;
@@ -72,6 +73,11 @@ public class MainActivity extends Activity {
     private TextView logView;
     private EditText search;
     private ScrollView appScroll;
+    /** 应用列表右侧的快速拖动条 */
+    private View fastThumb;
+    private boolean fastDragging = false;
+    private float fastDragStartY;
+    private float fastDragStartTrans;
     private DevicePolicyManager dpm;
     private String filter = "";
     /** 是否在列表里显示系统应用（默认不显示） */
@@ -83,6 +89,7 @@ public class MainActivity extends Activity {
     private long pausedAt = 0;
     private TextView pwLabel;
     private TextView[] tabTexts;
+    private TextView[] tabIcons;
     private View tabBar;
     private int tab = TAB_PERM;
     /** 子页容器：盖在标签内容之上，点进去后可以返回 */
@@ -659,6 +666,7 @@ public class MainActivity extends Activity {
     // ---------------- 应用页 ----------------
 
     private View buildAppPage() {
+        final FrameLayout page = new FrameLayout(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setBackgroundColor(Color.parseColor("#F2F3F5"));
@@ -692,7 +700,7 @@ public class MainActivity extends Activity {
         slp.bottomMargin = pad;
         box.addView(searchBox, slp);
 
-        // 「显示系统应用」开关
+        // 「显示系统应用」开关 + 右侧「安全排查」
         final TextView sysToggle = new TextView(this);
         sysToggle.setTextSize(12);
         sysToggle.setPadding(6, 0, 6, (int) (8 * d0));
@@ -706,7 +714,26 @@ public class MainActivity extends Activity {
                 loadApps();
             }
         });
-        box.addView(sysToggle);
+        LinearLayout toggleRow = new LinearLayout(this);
+        toggleRow.setOrientation(LinearLayout.HORIZONTAL);
+        toggleRow.setGravity(Gravity.CENTER_VERTICAL);
+        toggleRow.addView(sysToggle, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView inspectPill = new TextView(this);
+        inspectPill.setText("安全排查");
+        inspectPill.setTextSize(12);
+        inspectPill.setTextColor(Color.parseColor("#2E7D32"));
+        inspectPill.setGravity(Gravity.CENTER);
+        inspectPill.setPadding((int) (14 * d0), (int) (6 * d0), (int) (14 * d0), (int) (6 * d0));
+        inspectPill.setBackground(roundBg(Color.parseColor("#E8F5E9"), 16, 0));
+        inspectPill.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { pushPage("安全排查", buildInspectPage()); }
+        });
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ilp.bottomMargin = (int) (8 * d0);
+        toggleRow.addView(inspectPill, ilp);
+        box.addView(toggleRow);
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
@@ -724,45 +751,111 @@ public class MainActivity extends Activity {
         box.addView(sv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        LinearLayout bulkRow = new LinearLayout(this);
-        bulkRow.setOrientation(LinearLayout.HORIZONTAL);
-
-        Button lockAll = new Button(this);
-        lockAll.setAllCaps(false);
-        lockAll.setText("全部锁定");
-        lockAll.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { confirmLockAll(); }
-        });
-        bulkRow.addView(lockAll, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button unlockAll = new Button(this);
-        unlockAll.setAllCaps(false);
-        unlockAll.setText("全部解锁");
-        unlockAll.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { confirmUnlockAll(); }
-        });
-        bulkRow.addView(unlockAll, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button inspectBtn = new Button(this);
-        inspectBtn.setAllCaps(false);
-        inspectBtn.setText("安全排查");
-        inspectBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { pushPage("安全排查", buildInspectPage()); }
-        });
-        bulkRow.addView(inspectBtn, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        box.addView(bulkRow);
-
         logView = new TextView(this);
         logView.setTextSize(11);
         logView.setTextColor(Color.rgb(0x88, 0x88, 0x88));
         logView.setPadding(4, 6, 4, 10);
         box.addView(logView);
 
-        return box;
+        page.addView(box, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 右侧快速拖动条（贴屏幕右边，盖在列表上方）
+        fastThumb = new View(this);
+        fastThumb.setBackground(new android.graphics.drawable.InsetDrawable(
+                roundBg(Color.parseColor("#8A8A8A"), 3, 0),
+                (int) (5 * d0), 0, (int) (4 * d0), 0));
+        fastThumb.setAlpha(0.55f);
+        fastThumb.setVisibility(View.GONE);
+        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
+                (int) (14 * d0), (int) (48 * d0));
+        tlp.gravity = Gravity.TOP | Gravity.RIGHT;
+        tlp.rightMargin = (int) (2 * d0);
+        page.addView(fastThumb, tlp);
+        fastThumb.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, android.view.MotionEvent ev) {
+                switch (ev.getActionMasked()) {
+                    case android.view.MotionEvent.ACTION_DOWN:
+                        fastDragging = true;
+                        fastDragStartY = ev.getRawY();
+                        fastDragStartTrans = v.getTranslationY();
+                        v.animate().cancel();
+                        v.setAlpha(1f);
+                        return true;
+                    case android.view.MotionEvent.ACTION_MOVE: {
+                        if (!fastDragging || appScroll == null) return true;
+                        float range = fastThumbRange();
+                        float base = appScroll.getTop();
+                        float ty = fastDragStartTrans + (ev.getRawY() - fastDragStartY);
+                        if (ty < base) ty = base;
+                        if (ty > base + range) ty = base + range;
+                        v.setTranslationY(ty);
+                        int max = scrollMax();
+                        if (max > 0 && range > 0) {
+                            float ratio = (ty - base) / range;
+                            appScroll.scrollTo(0, Math.round(ratio * max));
+                        }
+                        return true;
+                    }
+                    case android.view.MotionEvent.ACTION_UP:
+                    case android.view.MotionEvent.ACTION_CANCEL:
+                        fastDragging = false;
+                        v.animate().alpha(0.55f).setDuration(500).start();
+                        return true;
+                }
+                return false;
+            }
+        });
+        // 列表滚动时同步拇指位置
+        sv.getViewTreeObserver().addOnScrollChangedListener(new android.view.ViewTreeObserver.OnScrollChangedListener() {
+            @Override public void onScrollChanged() { syncThumb(); }
+        });
+        sv.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int l, int t, int r, int b,
+                    int ol, int ot, int or, int ob) {
+                syncThumb();
+            }
+        });
+
+        return page;
+    }
+
+    private int scrollMax() {
+        if (appScroll == null || appScroll.getChildCount() == 0) return 0;
+        int max = appScroll.getChildAt(0).getHeight() - appScroll.getHeight();
+        return max > 0 ? max : 0;
+    }
+
+    private float fastThumbRange() {
+        if (fastThumb == null || appScroll == null) return 0f;
+        float r = appScroll.getHeight() - fastThumb.getHeight();
+        return r > 0 ? r : 0f;
+    }
+
+    private void syncThumb() {
+        if (fastThumb == null || appScroll == null) return;
+        int viewH = appScroll.getHeight();
+        int contentH = appScroll.getChildCount() > 0 ? appScroll.getChildAt(0).getHeight() : 0;
+        int max = contentH - viewH;
+        if (viewH <= 0 || max <= 0) {
+            if (fastThumb.getVisibility() != View.GONE) fastThumb.setVisibility(View.GONE);
+            fastDragging = false;
+            return;
+        }
+        float d = getResources().getDisplayMetrics().density;
+        int th = (int) (viewH * (viewH / (float) contentH));
+        int minTh = (int) (48 * d);
+        if (th < minTh) th = minTh;
+        if (th > viewH / 3) th = viewH / 3;
+        ViewGroup.LayoutParams lp = fastThumb.getLayoutParams();
+        if (lp.height != th) {
+            lp.height = th;
+            fastThumb.setLayoutParams(lp);
+        }
+        if (fastThumb.getVisibility() != View.VISIBLE) fastThumb.setVisibility(View.VISIBLE);
+        if (fastDragging) return;
+        float ratio = appScroll.getScrollY() / (float) max;
+        fastThumb.setTranslationY(appScroll.getTop() + ratio * (viewH - th));
     }
 
     private void styleSysToggle(TextView t) {
@@ -921,7 +1014,7 @@ public class MainActivity extends Activity {
 
     // ============ 静默安装 / 静默卸载（Device Owner 能力） ============
 
-    /** 打开文件选择器挑一个 APK */
+    /** 打开文件选择器挑一个 APK（备用路径） */
     private void pickApkToInstall() {
         try {
             android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
@@ -931,6 +1024,129 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             Toast.makeText(this, "打不开文件选择器：" + t, Toast.LENGTH_LONG).show();
         }
+    }
+
+    private static String humanSize(long n) {
+        if (n >= 1048576L) return String.format(java.util.Locale.US, "%.1f MB", n / 1048576.0);
+        if (n >= 1024L) return String.format(java.util.Locale.US, "%.0f KB", n / 1024.0);
+        return n + " B";
+    }
+
+    private static String fmtTime(long ms) {
+        return new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA)
+                .format(new java.util.Date(ms));
+    }
+
+    /** 内置 APK 列表：直接列 Download 里的 apk，点一下静默安装，不跳系统文件选择器 */
+    private View buildApkInstallPage() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.parseColor("#F7F8FA"));
+        float d = getResources().getDisplayMetrics().density;
+        int pad = (int) (14 * d);
+        box.setPadding(pad, pad, pad, pad);
+        sv.addView(box);
+
+        TextView tip = new TextView(this);
+        tip.setText("Download 目录里的 APK，点一下直接装（有 root 走 pm install，没 root 走 PackageInstaller）。不跳系统文件选择器，也不弹系统安装器。");
+        tip.setTextSize(12);
+        tip.setTextColor(Color.parseColor("#999999"));
+        tip.setPadding(6, 0, 6, (int) (8 * d));
+        tip.setLineSpacing(0, 1.3f);
+        box.addView(tip);
+
+        final LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        box.addView(listBox);
+
+        listBox.removeAllViews();
+        java.io.File dir = new java.io.File("/sdcard/Download");
+        java.io.File[] arr = dir.listFiles();
+        final java.util.List<java.io.File> apks = new java.util.ArrayList<java.io.File>();
+        if (arr != null) {
+            for (int i = 0; i < arr.length; i++) {
+                if (arr[i].isFile() && arr[i].getName().toLowerCase().endsWith(".apk")) {
+                    apks.add(arr[i]);
+                }
+            }
+        }
+        java.util.Collections.sort(apks, new java.util.Comparator<java.io.File>() {
+            @Override public int compare(java.io.File a, java.io.File b) {
+                return Long.compare(b.lastModified(), a.lastModified());
+            }
+        });
+        if (apks.isEmpty()) {
+            TextView empty = new TextView(MainActivity.this);
+            empty.setText(arr == null
+                    ? "读不了 Download 目录：先在设置里给「所有文件访问」权限"
+                    : "Download 里没有 .apk 文件");
+            empty.setTextSize(13);
+            empty.setTextColor(Color.parseColor("#999999"));
+            empty.setPadding((int) (6 * d), (int) (16 * d), 0, 0);
+            listBox.addView(empty);
+        } else {
+            LinearLayout c = card(listBox);
+            for (int i = 0; i < apks.size(); i++) {
+                final java.io.File f = apks.get(i);
+                if (i > 0) divider(c);
+                item(c, "\uD83D\uDCE6", f.getName(),
+                        humanSize(f.length()) + "  ·  " + fmtTime(f.lastModified()),
+                        new View.OnClickListener() {
+                            @Override public void onClick(View v) { askInstallFile(f); }
+                        });
+            }
+        }
+
+        box.addView(bigButton("从文件选择器选 APK…", new View.OnClickListener() {
+            @Override public void onClick(View v) { pickApkToInstall(); }
+        }));
+        return sv;
+    }
+
+    private void askInstallFile(final java.io.File f) {
+        new AlertDialog.Builder(this)
+                .setTitle("静默安装")
+                .setMessage("直接安装？\n" + f.getName() + "  (" + humanSize(f.length()) + ")")
+                .setPositiveButton("安装", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int w) {
+                        doSilentInstallFile(f);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void doSilentInstallFile(final java.io.File f) {
+        final String name = f.getName();
+        toast("开始安装：" + name);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String out = "";
+                try {
+                    String cache = getCacheDir().getAbsolutePath() + "/install.apk";
+                    out = runRoot("cp \"" + f.getAbsolutePath() + "\" \"" + cache
+                            + "\" && pm install -r \"" + cache + "\"", 180000);
+                } catch (Throwable ignored) { }
+                final String o = out;
+                if (o.indexOf("Success") >= 0) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() { toast("安装成功：" + name); }
+                    });
+                    return;
+                }
+                if (o.length() == 0) {
+                    // 没 root：走 PackageInstaller（DO 身份静默提交）
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() { silentInstall(android.net.Uri.fromFile(f)); }
+                    });
+                    return;
+                }
+                runOnUiThread(new Runnable() {
+                    @Override public void run() { toast("安装失败：" + o); }
+                });
+            }
+        }).start();
     }
 
     @Override
@@ -1000,14 +1216,16 @@ public class MainActivity extends Activity {
     }
 
     /** 执行 root 命令，返回合并后的输出；没有 root 时返回空串。带 6 秒超时，防止 su 弹框时卡死界面 */
-    private String runRoot(String cmd) {
+    private String runRoot(String cmd) { return runRoot(cmd, 6000); }
+
+    private String runRoot(String cmd, final int timeoutMs) {
         try {
             ProcessBuilder pb = new ProcessBuilder("su", "-c", cmd);
             pb.redirectErrorStream(true);
             final Process p = pb.start();
             Thread watchdog = new Thread(new Runnable() {
                 @Override public void run() {
-                    try { Thread.sleep(6000); } catch (Throwable ignored) { }
+                    try { Thread.sleep(timeoutMs); } catch (Throwable ignored) { }
                     try { p.destroy(); } catch (Throwable ignored) { }
                 }
             });
@@ -1057,9 +1275,16 @@ public class MainActivity extends Activity {
 
     /** 卸载前确认 */
     private void askUninstall(final String pkg) {
+        boolean sys = false;
+        try {
+            sys = (getPackageManager().getApplicationInfo(pkg, 0).flags
+                    & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0;
+        } catch (Throwable ignored) { }
+        String msg = "确定卸载？\n" + pkg;
+        if (sys) msg += "\n\n系统应用：只对当前用户卸载，数据保留。恢复命令（root）：\ncmd package install-existing --user 0 " + pkg;
         new AlertDialog.Builder(this)
                 .setTitle("静默卸载")
-                .setMessage("确定卸载？\n" + pkg)
+                .setMessage(msg)
                 .setPositiveButton("卸载", new android.content.DialogInterface.OnClickListener() {
                     @Override public void onClick(android.content.DialogInterface d, int w) {
                         doSilentUninstall(pkg);
@@ -1071,7 +1296,12 @@ public class MainActivity extends Activity {
 
     /** 真正执行卸载。受「禁止卸载」保护的应用会被系统拒绝 —— 这里只报错，不绕过 */
     private void doSilentUninstall(String pkg) {
-        String out = runRoot("pm uninstall " + pkg);
+        boolean sys = false;
+        try {
+            sys = (getPackageManager().getApplicationInfo(pkg, 0).flags
+                    & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0;
+        } catch (Throwable ignored) { }
+        String out = runRoot(sys ? "pm uninstall -k --user 0 " + pkg : "pm uninstall " + pkg, 30000);
         if (out.indexOf("Success") >= 0) {
             Toast.makeText(this, "已卸载：" + pkg, Toast.LENGTH_LONG).show();
             return;
@@ -1121,8 +1351,35 @@ public class MainActivity extends Activity {
         searchBox.addView(et, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, (int) (44 * d));
-        slp.bottomMargin = (int) (8 * d);
+        slp.bottomMargin = (int) (4 * d);
         root.addView(searchBox, slp);
+
+        // 「显示系统应用」开关：打开后可卸载预装/运营商组件（如 com.vivo.devicereg）
+        final boolean[] showSys = {getSharedPreferences(PREF, MODE_PRIVATE)
+                .getBoolean("uninstall_show_system", false)};
+        final TextView sysToggle = new TextView(this);
+        sysToggle.setTextSize(12);
+        sysToggle.setPadding(6, 0, 6, (int) (6 * d));
+        final Runnable[] render = new Runnable[1];
+        final Runnable sysStyle = new Runnable() {
+            @Override public void run() {
+                sysToggle.setText(showSys[0]
+                        ? "\u2713 已显示系统应用（点击隐藏）"
+                        : "显示系统应用（当前隐藏）");
+                sysToggle.setTextColor(Color.parseColor(showSys[0] ? "#1565C0" : "#999999"));
+            }
+        };
+        sysStyle.run();
+        sysToggle.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                showSys[0] = !showSys[0];
+                getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                        .putBoolean("uninstall_show_system", showSys[0]).apply();
+                sysStyle.run();
+                if (render[0] != null) render[0].run();
+            }
+        });
+        root.addView(sysToggle);
 
         final java.util.List<String[]> items = new java.util.ArrayList<String[]>();
         PackageManager pm = getPackageManager();
@@ -1130,15 +1387,15 @@ public class MainActivity extends Activity {
         for (int i = 0; i < all.size(); i++) {
             ApplicationInfo ai = all.get(i);
             if (ai.packageName.equals(getPackageName())) continue;
-            if ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
-            if ((ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0) continue;
+            boolean sys = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0
+                    || (ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0;
             String label;
             try {
                 label = String.valueOf(pm.getApplicationLabel(ai));
             } catch (Throwable t) {
                 label = ai.packageName;
             }
-            items.add(new String[]{label, ai.packageName});
+            items.add(new String[]{label, ai.packageName, sys ? "1" : "0"});
         }
         java.util.Collections.sort(items, new Comparator<String[]>() {
             @Override public int compare(String[] a, String[] b) {
@@ -1153,7 +1410,7 @@ public class MainActivity extends Activity {
         root.addView(sv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        final Runnable render = new Runnable() {
+        render[0] = new Runnable() {
             @Override public void run() {
                 String q = et.getText().toString().trim().toLowerCase();
                 listBox.removeAllViews();
@@ -1161,16 +1418,19 @@ public class MainActivity extends Activity {
                 int shown = 0;
                 for (int i = 0; i < items.size(); i++) {
                     final String[] it = items.get(i);
+                    boolean sys = "1".equals(it[2]);
+                    if (sys && !showSys[0]) continue;
                     if (q.length() > 0
                             && it[0].toLowerCase().indexOf(q) < 0
                             && it[1].toLowerCase().indexOf(q) < 0) continue;
                     if (shown > 0) divider(c);
                     shown++;
-                    item(c, "\uD83D\uDCE6", it[0], it[1], new View.OnClickListener() {
-                        @Override public void onClick(View v) {
-                            askUninstall(it[1]);
-                        }
-                    });
+                    item(c, sys ? "\u2699\uFE0F" : "\uD83D\uDCE6", it[0],
+                            it[1] + (sys ? "  ·  系统" : ""), new View.OnClickListener() {
+                                @Override public void onClick(View v) {
+                                    askUninstall(it[1]);
+                                }
+                            });
                 }
                 if (shown == 0) {
                     TextView empty = new TextView(MainActivity.this);
@@ -1185,9 +1445,9 @@ public class MainActivity extends Activity {
         et.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) { render.run(); }
+            @Override public void afterTextChanged(Editable s) { render[0].run(); }
         });
-        render.run();
+        render[0].run();
         return root;
     }
 
@@ -1196,10 +1456,10 @@ public class MainActivity extends Activity {
         box.addView(sectionTitle("安装与卸载"));
         LinearLayout c = card(box);
         item(c, "\uD83D\uDCE6", "静默安装 APK",
-                "无确认弹窗",
+                "从 Download 选 APK，直接装",
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
-                        pickApkToInstall();
+                        pushPage("静默安装 APK", buildApkInstallPage());
                     }
                 });
         divider(c);
@@ -1525,11 +1785,14 @@ public class MainActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setBackgroundColor(Color.WHITE);
-        int h = (int) (58 * getResources().getDisplayMetrics().density);
-        bar.setPadding(0, 0, 0, navBarHeight());
+        float dd = getResources().getDisplayMetrics().density;
+        int h = (int) (64 * dd);
+        bar.setPadding(0, (int) (6 * dd), 0, navBarHeight());
 
+        String[] icons = {"\uD83D\uDCF1", "\uD83D\uDCE6", "\u2699\uFE0F"};
         String[] names = {"设备", "应用", "设置"};
         tabTexts = new TextView[names.length];
+        tabIcons = new TextView[names.length];
         for (int i = 0; i < names.length; i++) {
             final int idx = i;
             LinearLayout item = new LinearLayout(this);
@@ -1539,9 +1802,16 @@ public class MainActivity extends Activity {
                 @Override public void onClick(View v) { switchTab(idx); }
             });
 
+            TextView ic = new TextView(this);
+            ic.setText(icons[i]);
+            ic.setTextSize(18);
+            ic.setGravity(Gravity.CENTER);
+            item.addView(ic);
+            tabIcons[i] = ic;
+
             TextView tv = new TextView(this);
             tv.setText(names[i]);
-            tv.setTextSize(15);
+            tv.setTextSize(11);
             tv.setGravity(Gravity.CENTER);
             item.addView(tv);
             tabTexts[i] = tv;
@@ -1573,6 +1843,9 @@ public class MainActivity extends Activity {
             pages[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
             tabTexts[i].setTextColor(i == idx
                     ? Color.parseColor("#1565C0") : Color.parseColor("#888888"));
+            if (tabIcons != null && tabIcons[i] != null) {
+                tabIcons[i].setAlpha(i == idx ? 1f : 0.4f);
+            }
         }
         if (idx == TAB_APP) {
             buildList();
@@ -1630,6 +1903,30 @@ public class MainActivity extends Activity {
                     } catch (Throwable t) {
                         label = ai.packageName;
                     }
+                    int dc = 0;
+                    boolean hasDangerous = false;
+                    try {
+                        android.content.pm.PackageInfo pi = pm.getPackageInfo(
+                                ai.packageName, PackageManager.GET_PERMISSIONS);
+                        if (pi.requestedPermissions != null) {
+                            for (String p : pi.requestedPermissions) {
+                                try {
+                                    android.content.pm.PermissionInfo info =
+                                            pm.getPermissionInfo(p, 0);
+                                    if ((info.protectionLevel
+                                            & android.content.pm.PermissionInfo.PROTECTION_DANGEROUS) != 0
+                                            && p.startsWith("android.permission.")) {
+                                        hasDangerous = true;
+                                        if (pm.checkPermission(p, ai.packageName)
+                                                == PackageManager.PERMISSION_GRANTED) dc++;
+                                    }
+                                } catch (Throwable ignored) { }
+                            }
+                        }
+                    } catch (Throwable ignored) { }
+                    // 系统包若连一个危险权限都没声明（详情页「权限」页是空的），不列出来
+                    if ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0 && !hasDangerous) continue;
+                    dangerCounts.put(ai.packageName, dc);
                     found.add(new String[]{ai.packageName, label});
                 }
                 Collections.sort(found, new Comparator<String[]>() {
@@ -1655,16 +1952,21 @@ public class MainActivity extends Activity {
         synchronized (apps) {
             snapshot = new ArrayList<>(apps);
         }
-        // 已锁定的排前面（其余保持原名排序）
-        List<String[]> lockedList = new ArrayList<>();
-        List<String[]> otherList = new ArrayList<>();
-        for (String[] item : snapshot) {
-            if (isLocked(item[0])) lockedList.add(item);
-            else otherList.add(item);
-        }
-        snapshot = new ArrayList<>();
-        snapshot.addAll(lockedList);
-        snapshot.addAll(otherList);
+        // 按危险等级从高到低排（同等危险级别时已锁的在前，再按名称）
+        final List<String[]> snap = snapshot;
+        Collections.sort(snapshot, new Comparator<String[]>() {
+            @Override public int compare(String[] a, String[] b) {
+                Integer da = dangerCounts.get(a[0]);
+                Integer db = dangerCounts.get(b[0]);
+                int ia = da == null ? 0 : da.intValue();
+                int ib = db == null ? 0 : db.intValue();
+                if (ia != ib) return ib - ia;
+                boolean la = isLocked(a[0]);
+                boolean lb = isLocked(b[0]);
+                if (la != lb) return la ? -1 : 1;
+                return a[1].compareToIgnoreCase(b[1]);
+            }
+        });
         PackageManager pm = getPackageManager();
         float d = getResources().getDisplayMetrics().density;
         int shown = 0;
@@ -1681,13 +1983,13 @@ public class MainActivity extends Activity {
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.HORIZONTAL);
             card.setGravity(Gravity.CENTER_VERTICAL);
-            card.setBackground(roundBg(Color.WHITE, 14, 0));
+            card.setBackground(roundBg(Color.WHITE, 16, 0));
             card.setElevation(1f * d);
-            int cp = (int) (12 * d);
+            int cp = (int) (11 * d);
             card.setPadding(cp, cp, cp, cp);
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            clp.bottomMargin = (int) (8 * d);
+            clp.bottomMargin = (int) (6 * d);
 
             android.widget.ImageView icon = new android.widget.ImageView(this);
             try {
@@ -1695,7 +1997,7 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {
                 icon.setImageDrawable(roundBg(Color.LTGRAY, 10, 0));
             }
-            card.addView(icon, new LinearLayout.LayoutParams((int) (44 * d), (int) (44 * d)));
+            card.addView(icon, new LinearLayout.LayoutParams((int) (40 * d), (int) (40 * d)));
 
             LinearLayout mid = new LinearLayout(this);
             mid.setOrientation(LinearLayout.VERTICAL);
@@ -1706,15 +2008,33 @@ public class MainActivity extends Activity {
 
             TextView name = new TextView(this);
             name.setText(label);
-            name.setTextSize(16);
+            name.setTextSize(15);
             name.setTextColor(Color.parseColor("#1A1A1A"));
             mid.addView(name);
 
             TextView pkgView = new TextView(this);
             pkgView.setText(pkg);
-            pkgView.setTextSize(11);
+            pkgView.setTextSize(10);
             pkgView.setTextColor(Color.parseColor("#999999"));
             mid.addView(pkgView);
+
+            Integer dcObj = dangerCounts.get(pkg);
+            if (dcObj != null) {
+                int dc = dcObj.intValue();
+                String lv = dc >= 8 ? "高" : (dc >= 3 ? "中" : (dc >= 1 ? "低" : "无"));
+                String fg = dc >= 8 ? "#C62828" : (dc >= 3 ? "#EF6C00" : (dc >= 1 ? "#1565C0" : "#999999"));
+                String bg = dc >= 8 ? "#FFEBEE" : (dc >= 3 ? "#FFF3E0" : (dc >= 1 ? "#E3F2FD" : "#F5F5F5"));
+                TextView dtag = new TextView(this);
+                dtag.setText("危险 " + lv);
+                dtag.setTextSize(10);
+                dtag.setTextColor(Color.parseColor(fg));
+                dtag.setPadding((int) (6 * d), (int) (2 * d), (int) (6 * d), (int) (2 * d));
+                dtag.setBackground(roundBg(Color.parseColor(bg), 6, 0));
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                dlp.rightMargin = (int) (6 * d);
+                card.addView(dtag, dlp);
+            }
 
             if (locked) {
                 TextView badge = new TextView(this);
@@ -1751,6 +2071,11 @@ public class MainActivity extends Activity {
             empty.setPadding(10, 60, 10, 60);
             listBox.addView(empty);
         }
+        if (appScroll != null) {
+            appScroll.post(new Runnable() {
+                @Override public void run() { syncThumb(); }
+            });
+        }
     }
 
     private void toggleLock(String pkg, String label, boolean nowLocked) {
@@ -1784,23 +2109,27 @@ public class MainActivity extends Activity {
     }
 
     private View buildAppDetailPage(final String pkg, final String label) {
+        return buildAppDetailPage(pkg, label, 0);
+    }
+
+    private View buildAppDetailPage(final String pkg, final String label, int initTab) {
+        final float d = getResources().getDisplayMetrics().density;
         ScrollView sv = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setBackgroundColor(Color.parseColor("#F7F8FA"));
-        float d = getResources().getDisplayMetrics().density;
         int pad = (int) (14 * d);
         box.setPadding(pad, pad, pad, pad);
         sv.addView(box);
 
-        // 头部：图标 + 名称 + 包名
+        // ---- 头部：图标 + 名称 + 版本·包名 ----
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         try {
             android.widget.ImageView iv = new android.widget.ImageView(this);
             iv.setImageDrawable(getPackageManager().getApplicationIcon(pkg));
-            head.addView(iv, new LinearLayout.LayoutParams((int) (48 * d), (int) (48 * d)));
+            head.addView(iv, new LinearLayout.LayoutParams((int) (52 * d), (int) (52 * d)));
         } catch (Throwable ignored) {
         }
         LinearLayout hmid = new LinearLayout(this);
@@ -1810,10 +2139,16 @@ public class MainActivity extends Activity {
         hlp.leftMargin = (int) (12 * d);
         TextView nm = new TextView(this);
         nm.setText(label);
-        nm.setTextSize(19);
+        nm.setTextSize(20);
         nm.setTextColor(Color.parseColor("#1A1A1A"));
+        String ver = "";
+        try {
+            String v = getPackageManager().getPackageInfo(pkg, 0).versionName;
+            if (v != null) ver = v + " · ";
+        } catch (Throwable ignored) {
+        }
         TextView pk = new TextView(this);
-        pk.setText(pkg);
+        pk.setText(ver + pkg);
         pk.setTextSize(11);
         pk.setTextColor(Color.parseColor("#999999"));
         hmid.addView(nm);
@@ -1821,13 +2156,272 @@ public class MainActivity extends Activity {
         head.addView(hmid, hlp);
         box.addView(head);
 
+        // ---- 状态标签 ----
+        boolean isSystem = false;
+        try {
+            isSystem = (getPackageManager().getApplicationInfo(pkg, 0).flags
+                    & ApplicationInfo.FLAG_SYSTEM) != 0;
+        } catch (Throwable ignored) {
+        }
+        LinearLayout chips = new LinearLayout(this);
+        chips.setOrientation(LinearLayout.HORIZONTAL);
+        chips.setPadding(0, (int) (8 * d), 0, (int) (8 * d));
+        chips.addView(chipView(isSystem ? "系统应用" : "用户应用", "#999999", "#EEEEEE"));
+        chips.addView(chipView(isSuspended(pkg) ? "已冻结" : "未冻结", "#999999", "#EEEEEE"));
+        boolean enabledNow = true;
+        try {
+            int setting = getPackageManager().getApplicationEnabledSetting(pkg);
+            enabledNow = setting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                    && setting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER;
+        } catch (Throwable ignored) {
+        }
+        chips.addView(chipView(enabledNow ? "已启用" : "已禁用",
+                enabledNow ? "#2E7D32" : "#C62828",
+                enabledNow ? "#E8F5E9" : "#FFEBEE"));
+        if (isHidden(pkg)) chips.addView(chipView("已隐藏", "#1565C0", "#E3F2FD"));
+        box.addView(chips);
+
+        // ---- 操作按钮 ----
+        LinearLayout acts = new LinearLayout(this);
+        acts.setOrientation(LinearLayout.HORIZONTAL);
+        acts.setPadding(0, 0, 0, (int) (10 * d));
+        acts.addView(detailBtn("启动", "#1A1A1A", new View.OnClickListener() {
+            @Override public void onClick(View v) { launchApp(pkg); }
+        }));
+        acts.addView(detailBtn("冻结", "#1A1A1A", new View.OnClickListener() {
+            @Override public void onClick(View v) { showFreezeDialog(pkg, label); }
+        }));
+        acts.addView(detailBtn("禁用", "#1A1A1A", new View.OnClickListener() {
+            @Override public void onClick(View v) { confirmDisable(pkg, label); }
+        }));
+        acts.addView(detailBtn("卸载", "#C62828", new View.OnClickListener() {
+            @Override public void onClick(View v) { askUninstall(pkg); }
+        }));
+        box.addView(acts);
+
+        // ---- 标签页 ----
+        final String[] tabs = {"概览", "权限", "组件", "AppOps", "应用数据", "备份恢复"};
+        final LinearLayout tabRow = new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        android.widget.HorizontalScrollView tabScroll = new android.widget.HorizontalScrollView(this);
+        tabScroll.setHorizontalScrollBarEnabled(false);
+        tabScroll.addView(tabRow);
+        final LinearLayout tabContent = new LinearLayout(this);
+        tabContent.setOrientation(LinearLayout.VERTICAL);
+        final TextView[] tabViews = new TextView[tabs.length];
+        final int[] curTab = {initTab};
+        final Runnable[] showTab = new Runnable[1];
+        for (int i = 0; i < tabs.length; i++) {
+            final int idx = i;
+            TextView tv = new TextView(this);
+            tv.setText(tabs[i]);
+            tv.setTextSize(13);
+            tv.setPadding((int) (12 * d), (int) (8 * d), (int) (12 * d), (int) (8 * d));
+            tv.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    curTab[0] = idx;
+                    showTab[0].run();
+                }
+            });
+            tabViews[i] = tv;
+            tabRow.addView(tv);
+        }
+        showTab[0] = new Runnable() {
+            @Override public void run() {
+                for (int i = 0; i < tabViews.length; i++) {
+                    tabViews[i].setTextColor(Color.parseColor(i == curTab[0] ? "#1565C0" : "#999999"));
+                }
+                tabContent.removeAllViews();
+                if (curTab[0] == 0) buildDetailOverview(tabContent, pkg, label, d);
+                else if (curTab[0] == 1) addPermissionSection(tabContent, pkg, label, d);
+                else if (curTab[0] == 2) buildDetailComponents(tabContent, pkg, d);
+                else if (curTab[0] == 3) buildDetailAppOps(tabContent, pkg, d);
+                else if (curTab[0] == 4) buildDetailData(tabContent, pkg, label, d);
+                else buildDetailBackup(tabContent, pkg, d);
+            }
+        };
+        box.addView(tabScroll);
+        box.addView(tabContent);
+        showTab[0].run();
+        return sv;
+    }
+
+    // ---- 应用详情页辅助 ----
+
+    /** 大胶囊面板：圆角 26 的浅色面板 + 标题，返回内容容器 */
+    private LinearLayout capsulePanel(LinearLayout parent, String title, String bgHex) {
+        float d = getResources().getDisplayMetrics().density;
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(roundBg(Color.parseColor(bgHex), 26, 0));
+        int p = (int) (16 * d);
+        panel.setPadding(p, (int) (14 * d), p, p);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = (int) (14 * d);
+        parent.addView(panel, lp);
+        if (title != null && title.length() > 0) {
+            TextView t = new TextView(this);
+            t.setText(title);
+            t.setTextSize(14);
+            t.setTextColor(Color.parseColor("#1A1A1A"));
+            t.setTypeface(null, android.graphics.Typeface.BOLD);
+            t.setPadding((int) (4 * d), 0, 0, (int) (10 * d));
+            panel.addView(t);
+        }
+        return panel;
+    }
+
+    private LinearLayout pillRow(LinearLayout parent) {
+        float d = getResources().getDisplayMetrics().density;
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = (int) (8 * d);
+        parent.addView(row, lp);
+        return row;
+    }
+
+    private TextView pillItem(LinearLayout row, String text, String bgHex, String colorHex,
+                              View.OnClickListener click) {
+        float d = getResources().getDisplayMetrics().density;
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(13);
+        t.setTextColor(Color.parseColor(colorHex));
+        t.setGravity(Gravity.CENTER);
+        t.setPadding((int) (6 * d), (int) (11 * d), (int) (6 * d), (int) (11 * d));
+        t.setBackground(roundBg(Color.parseColor(bgHex), 22, 1));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp.leftMargin = (int) (4 * d);
+        lp.rightMargin = (int) (4 * d);
+        t.setLayoutParams(lp);
+        if (click != null) t.setOnClickListener(click);
+        return t;
+    }
+
+    private TextView pillBtn(String text, String bgHex, String colorHex, View.OnClickListener click) {
+        float d = getResources().getDisplayMetrics().density;
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(13);
+        t.setTextColor(Color.parseColor(colorHex));
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(0, (int) (9 * d), 0, (int) (9 * d));
+        t.setBackground(roundBg(Color.parseColor(bgHex), 20, 0));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp.leftMargin = (int) (4 * d);
+        lp.rightMargin = (int) (4 * d);
+        t.setLayoutParams(lp);
+        t.setOnClickListener(click);
+        return t;
+    }
+
+    private TextView chipView(String text, String colorHex, String bgHex) {
+        float d = getResources().getDisplayMetrics().density;
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(11);
+        t.setTextColor(Color.parseColor(colorHex));
+        t.setBackground(roundBg(Color.parseColor(bgHex), 10, 0));
+        t.setPadding((int) (8 * d), (int) (2 * d), (int) (8 * d), (int) (2 * d));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = (int) (6 * d);
+        t.setLayoutParams(lp);
+        return t;
+    }
+
+    private TextView detailBtn(String text, String colorHex, View.OnClickListener click) {
+        float d = getResources().getDisplayMetrics().density;
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(13);
+        t.setTextColor(Color.parseColor(colorHex));
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(0, (int) (10 * d), 0, (int) (10 * d));
+        t.setBackground(roundBg(Color.parseColor("#EFEFEF"), 12, 0));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp.leftMargin = (int) (4 * d);
+        lp.rightMargin = (int) (4 * d);
+        t.setLayoutParams(lp);
+        t.setOnClickListener(click);
+        return t;
+    }
+
+    private void launchApp(String pkg) {
+        try {
+            android.content.Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+            if (i == null) { toast("该应用没有启动入口"); return; }
+            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable t) {
+            toast("启动失败：" + shortMsg(t));
+        }
+    }
+
+    /** 冻结方式：禁用 / 暂停 / 隐藏 */
+    private void showFreezeDialog(final String pkg, final String label) {
+        final String[] items = {
+                "禁用 (Disable)　系统级禁用，阻止应用启动",
+                "暂停 (Suspend)　系统级暂停，限制使用但保留数据",
+                "隐藏 (Hide)　隐藏后应用从列表消失"
+        };
+        final int[] pick = {0};
+        new AlertDialog.Builder(this)
+                .setTitle("冻结方式")
+                .setSingleChoiceItems(items, 0, new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface dlg, int which) {
+                        pick[0] = which;
+                    }
+                })
+                .setPositiveButton("确定", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface dlg, int which) {
+                        if (pick[0] == 0) doDisable(pkg, label);
+                        else if (pick[0] == 1) setSuspended(pkg, label, true);
+                        else setHidden(pkg, label, true);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void doDisable(final String pkg, final String label) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String out = runShell("pm disable-user --user 0 " + pkg);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        log("禁用 " + pkg + "\n" + out);
+                        toast(out.contains("disabled") ? "已禁用：" + label : "失败，见日志");
+                        refreshDetail(pkg, label);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void confirmDisable(final String pkg, final String label) {
+        new AlertDialog.Builder(this)
+                .setTitle("禁用 " + label + "？")
+                .setMessage("pm disable-user --user 0 " + pkg)
+                .setPositiveButton("禁用", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface dlg, int w) {
+                        doDisable(pkg, label);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void buildDetailOverview(LinearLayout parent, final String pkg, final String label, float d) {
+        parent.addView(sectionTitle("保护"));
+        LinearLayout c = card(parent);
         final boolean locked = isLocked(pkg);
-        final boolean suspended = isSuspended(pkg);
-        final boolean hidden = isHidden(pkg);
-
-        box.addView(sectionTitle("保护"));
-        LinearLayout c = card(box);
-
         final TextView st1 = new TextView(this);
         st1.setTextSize(12);
         st1.setText(locked ? "已锁定" : "未锁定");
@@ -1848,45 +2442,178 @@ public class MainActivity extends Activity {
                         }
                     }
                 });
-        divider(c);
 
-        final TextView st2 = new TextView(this);
-        st2.setTextSize(12);
-        st2.setText(suspended ? "已冻结" : "正常");
-        st2.setTextColor(Color.parseColor(suspended ? "#1565C0" : "#999999"));
-        itemCustom(c, "\u2744\uFE0F", "冻结（暂停）", null, st2,
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) {
-                        if (suspended) restorePassword(new Runnable() {
-                            @Override public void run() { setSuspended(pkg, label, false); }
-                        }); else setSuspended(pkg, label, true);
-                    }
+        parent.addView(sectionTitle("概览"));
+        LinearLayout c2 = card(parent);
+        String dataDir = "—", apkPath = "—", installSrc = "—";
+        long firstInstall = 0, lastUpdate = 0;
+        try {
+            ApplicationInfo ai = getPackageManager().getApplicationInfo(pkg, 0);
+            dataDir = ai.dataDir;
+            apkPath = ai.sourceDir;
+        } catch (Throwable ignored) {
+        }
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(pkg, 0);
+            firstInstall = pi.firstInstallTime;
+            lastUpdate = pi.lastUpdateTime;
+        } catch (Throwable ignored) {
+        }
+        try {
+            android.content.pm.InstallSourceInfo isi = getPackageManager().getInstallSourceInfo(pkg);
+            String ip = isi.getInstallingPackageName();
+            if (ip != null) installSrc = ip;
+        } catch (Throwable ignored) {
+        }
+        item(c2, "", "数据目录", dataDir, null);
+        divider(c2);
+        item(c2, "", "APK 路径", apkPath, null);
+        divider(c2);
+        item(c2, "", "首次安装", fmtTime2(firstInstall), null);
+        divider(c2);
+        item(c2, "", "上次更新", fmtTime2(lastUpdate), null);
+        divider(c2);
+        item(c2, "", "安装来源", installSrc, null);
+        divider(c2);
+        item(c2, "", "冻结状态", (isSuspended(pkg) ? "已冻结" : "未冻结")
+                + (isHidden(pkg) ? " · 已隐藏" : ""), null);
+    }
+
+    private static String fmtTime2(long ms) {
+        if (ms <= 0) return "—";
+        return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.CHINA)
+                .format(new java.util.Date(ms));
+    }
+
+    private void buildDetailComponents(LinearLayout parent, String pkg, float d) {
+        parent.addView(sectionTitle("组件"));
+        LinearLayout c = card(parent);
+        StringBuilder sb = new StringBuilder();
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(pkg,
+                    PackageManager.GET_ACTIVITIES | PackageManager.GET_SERVICES
+                            | PackageManager.GET_RECEIVERS | PackageManager.GET_PROVIDERS);
+            int nA = 0, nS = 0, nR = 0, nP = 0;
+            if (pi.activities != null) {
+                nA = pi.activities.length;
+                for (android.content.pm.ActivityInfo ai2 : pi.activities) sb.append("A ").append(ai2.name).append("\n");
+            }
+            if (pi.services != null) {
+                nS = pi.services.length;
+                for (android.content.pm.ServiceInfo si2 : pi.services) sb.append("S ").append(si2.name).append("\n");
+            }
+            if (pi.receivers != null) {
+                nR = pi.receivers.length;
+                for (android.content.pm.ActivityInfo ri : pi.receivers) sb.append("R ").append(ri.name).append("\n");
+            }
+            if (pi.providers != null) {
+                nP = pi.providers.length;
+                for (android.content.pm.ProviderInfo pr : pi.providers) sb.append("P ").append(pr.name).append("\n");
+            }
+            TextView tv = new TextView(this);
+            tv.setTextSize(12);
+            tv.setTextColor(Color.parseColor("#555555"));
+            tv.setLineSpacing(0, 1.3f);
+            tv.setPadding((int) (10 * d), (int) (10 * d), (int) (10 * d), (int) (10 * d));
+            tv.setText("Activity " + nA + " · Service " + nS + " · Receiver " + nR
+                    + " · Provider " + nP + "\n" + sb);
+            c.addView(tv);
+        } catch (Throwable t) {
+            TextView tv = new TextView(this);
+            tv.setText("读取失败：" + shortMsg(t));
+            c.addView(tv);
+        }
+    }
+
+    private void buildDetailAppOps(LinearLayout parent, final String pkg, float d) {
+        parent.addView(sectionTitle("AppOps"));
+        LinearLayout c = card(parent);
+        final TextView tv = new TextView(this);
+        tv.setTextSize(11);
+        tv.setTextColor(Color.parseColor("#555555"));
+        tv.setLineSpacing(0, 1.3f);
+        tv.setPadding((int) (10 * d), (int) (10 * d), (int) (10 * d), (int) (10 * d));
+        tv.setText("读取中…");
+        c.addView(tv);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String out = runShell("appops get " + pkg);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() { tv.setText(out); }
                 });
+            }
+        }).start();
+    }
+
+    private void buildDetailData(LinearLayout parent, final String pkg, final String label, float d) {
+        parent.addView(sectionTitle("应用数据"));
+        LinearLayout c = card(parent);
+        final TextView tv = new TextView(this);
+        tv.setTextSize(11);
+        tv.setTextColor(Color.parseColor("#555555"));
+        tv.setLineSpacing(0, 1.3f);
+        tv.setPadding((int) (10 * d), (int) (10 * d), (int) (10 * d), (int) (10 * d));
+        final String dataDir;
+        String dd = "";
+        try { dd = getPackageManager().getApplicationInfo(pkg, 0).dataDir; } catch (Throwable ignored) { }
+        dataDir = dd;
+        tv.setText(dataDir);
+        c.addView(tv);
         divider(c);
-
-        final TextView st3 = new TextView(this);
-        st3.setTextSize(12);
-        st3.setText(hidden ? "已隐藏" : "正常");
-        st3.setTextColor(Color.parseColor(hidden ? "#1565C0" : "#999999"));
-        itemCustom(c, "\uD83D\uDC41\uFE0F", "隐藏应用", null, st3,
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) {
-                        if (hidden) restorePassword(new Runnable() {
-                            @Override public void run() { setHidden(pkg, label, false); }
-                        }); else setHidden(pkg, label, true);
+        item(c, "", "计算占用", null, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        final String out = runShell("du -sh " + dataDir + " 2>/dev/null");
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() { tv.setText(dataDir + "\n" + out); }
+                        });
                     }
-                });
+                }).start();
+            }
+        });
+        divider(c);
+        item(c, "", "清除数据", null, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("清除 " + label + " 的数据？")
+                        .setMessage("pm clear " + pkg)
+                        .setPositiveButton("清除", new android.content.DialogInterface.OnClickListener() {
+                            @Override public void onClick(android.content.DialogInterface dlg, int w) {
+                                shellAsync("pm clear " + pkg, "已清除");
+                            }
+                        })
+                        .setNegativeButton("取消", null).show();
+            }
+        });
+    }
 
-        TextView tip = new TextView(this);
-        tip.setText("解除类操作需要密码");
-        tip.setTextSize(12);
-        tip.setTextColor(Color.parseColor("#999999"));
-        tip.setPadding(6, (int) (10 * d), 6, 0);
-        box.addView(tip);
+    private void buildDetailBackup(LinearLayout parent, final String pkg, float d) {
+        parent.addView(sectionTitle("备份恢复"));
+        LinearLayout c = card(parent);
+        item(c, "", "提取安装包", null, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        final String out = extractApk(pkg);
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() { toast(out); }
+                        });
+                    }
+                }).start();
+            }
+        });
+    }
 
-        addPermissionSection(box, pkg, label, d);
-
-        return sv;
+    /** 提取 APK 到 Download：走 root/Shizuku 的 cp */
+    private String extractApk(String pkg) {
+        String apkPath = null;
+        try { apkPath = getPackageManager().getApplicationInfo(pkg, 0).sourceDir; } catch (Throwable ignored) { }
+        if (apkPath == null) return "找不到 APK 路径";
+        String name = pkg + ".apk";
+        String dst = "/sdcard/Download/" + name;
+        String out = runShell("cp \"" + apkPath + "\" \"" + dst + "\" && chmod 644 \"" + dst + "\" && echo copied");
+        return out.contains("copied") ? "已提取到 Download/" + name : "提取失败：" + out;
     }
 
     // ---------------- 运行时权限 ----------------
@@ -1966,29 +2693,58 @@ public class MainActivity extends Activity {
 
     private void setPerm(final String pkg, final String label, final String perm,
                          final String plabel, final boolean grant) {
-        try {
-            android.content.ComponentName admin = isDeviceOwner()
-                    ? new android.content.ComponentName(this, SelfAdmin.class) : null;
-            dpm.setPermissionGrantState(admin, pkg, perm, grant
-                    ? DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
-                    : DevicePolicyManager.PERMISSION_GRANT_STATE_DENIED);
+        boolean done = false;
+        boolean triedShell = false;
+        // 有 root / Shizuku 时优先走 pm grant / pm revoke：
+        // 设备所有者的 setPermissionGrantState 会把该包其它“默认授予”的权限重新授回（系统拉回来），shell 不会
+        if (hasRoot() || shizukuGranted()) {
+            triedShell = true;
+            String out = runShell("pm " + (grant ? "grant" : "revoke") + " " + pkg + " " + perm);
+            try { Thread.sleep(120); } catch (Throwable ignored) { }
+            done = (isPermGranted(pkg, perm) == grant);
+            log("shell " + (grant ? "grant " : "revoke ") + perm + " -> " + (done ? "ok" : "no-effect"));
+        }
+        if (!triedShell) {
+            try {
+                android.content.ComponentName admin = isDeviceOwner()
+                        ? new android.content.ComponentName(this, SelfAdmin.class) : null;
+                boolean r = dpm.setPermissionGrantState(admin, pkg, perm, grant
+                        ? DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
+                        : DevicePolicyManager.PERMISSION_GRANT_STATE_DENIED);
+                done = r;
+                if (!r) log("setPermissionGrantState=false " + perm);
+            } catch (SecurityException se) {
+                String msg = String.valueOf(se.getMessage());
+                log("SEC: " + msg);
+                if (msg.toLowerCase().contains("sensor")) {
+                    toast("位置、相机、麦克风等传感器权限只能撤销，设备所有者不能授予；请到系统设置里开");
+                } else {
+                    toast("设备所有者无权修改该权限");
+                }
+            } catch (Throwable t) {
+                toast("操作失败：" + shortMsg(t));
+                log("权限操作失败：" + shortMsg(t));
+            }
+        }
+        if (done) {
             toast((grant ? "已允许：" : "已撤销：") + plabel);
             log((grant ? "允许 " : "撤销 ") + perm);
-        } catch (SecurityException se) {
-            log("SEC: " + se.getMessage());
-            toast("本设备不支持：设备所有者缺少运行时权限管理权限");
-        } catch (Throwable t) {
-            toast("操作失败：" + shortMsg(t));
-            log("权限操作失败：" + shortMsg(t));
+        } else if (triedShell) {
+            toast("系统不允许修改这个权限（可能被系统固定）");
+            log("失败（系统固定）：" + perm);
         }
-        refreshDetail(pkg, label);
+        refreshDetail(pkg, label, 1);
     }
 
     /** 详情页操作后刷新自己 */
     private void refreshDetail(final String pkg, final String label) {
+        refreshDetail(pkg, label, 0);
+    }
+
+    private void refreshDetail(final String pkg, final String label, final int initTab) {
         runOnUiThread(new Runnable() {
             @Override public void run() {
-                pushPage(label, buildAppDetailPage(pkg, label));
+                pushPage(label, buildAppDetailPage(pkg, label, initTab));
             }
         });
     }
@@ -2980,6 +3736,136 @@ public class MainActivity extends Activity {
         for (final Flag f : list) {
             addFlagCard(inspectHost, f);
         }
+        addSystemComponentsSection(inspectHost);
+    }
+
+    /** 系统组件（运营商 DM / 遥测）状态：0=未安装 1=已卸载(用户0) 2=已停用 3=正常 */
+    private int componentState(String pkg) {
+        PackageManager pm = getPackageManager();
+        try {
+            pm.getApplicationInfo(pkg, 0);
+            int setting = pm.getApplicationEnabledSetting(pkg);
+            boolean enabled = setting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                    && setting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                    && setting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED;
+            return enabled ? 3 : 2;
+        } catch (Throwable ignored) { }
+        try {
+            pm.getApplicationInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES);
+            return 1;
+        } catch (Throwable ignored) { }
+        return 0;
+    }
+
+    private void addSystemComponentsSection(LinearLayout host) {
+        final String[][] comps = {
+                {"com.vivo.devicereg", "运营商 DM（移动/电信）"},
+                {"com.mobiletools.systemhelper", "运营商 DM（联通）"},
+                {"com.vivo.networkimprove", "NetworkImprove"},
+                {"com.bbk.iqoo.logsystem", "日志系统"},
+                {"com.vivo.nps", "NPS"},
+                {"com.vivo.epm", "EPM"},
+                {"com.qti.qcc", "QCC"},
+                {"com.qualcomm.qti.devicestatisticsservice", "设备统计"},
+        };
+        PackageManager pm = getPackageManager();
+        for (int i = 0; i < comps.length; i++) {
+            final String pkg = comps[i][0];
+            final String role = comps[i][1];
+            final int state = componentState(pkg);
+            if (state == 0) continue;
+            String label = pkg;
+            try {
+                label = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString();
+            } catch (Throwable ignored) { }
+            final String flabel = label;
+            String st = state == 3 ? "正常" : (state == 2 ? "已停用" : "已卸载");
+            LinearLayout c = card(host);
+            TextView head = new TextView(this);
+            head.setTextSize(15);
+            head.setTextColor(Color.parseColor(state == 3 ? "#1A1A1A"
+                    : (state == 2 ? "#EF6C00" : "#999999")));
+            head.setText(label);
+            head.setPadding(0, 0, 0, (int) (4 * getResources().getDisplayMetrics().density));
+            c.addView(head);
+            TextView sub = new TextView(this);
+            sub.setTextSize(11);
+            sub.setTextColor(Color.parseColor("#888888"));
+            sub.setLineSpacing(0, 1.3f);
+            sub.setText(pkg + "\n痕迹：" + role + " · " + st);
+            c.addView(sub);
+            c.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    pushPage(flabel, buildAppDetailPage(pkg, flabel));
+                }
+            });
+        }
+    }
+
+    /** 权限分级：0=危险 1=签名 2=普通 3=未知 */
+    private int permRank(String name, PackageManager pm) {
+        try {
+            android.content.pm.PermissionInfo pi = pm.getPermissionInfo(name, 0);
+            int base = pi.protectionLevel & android.content.pm.PermissionInfo.PROTECTION_MASK_BASE;
+            if (base == android.content.pm.PermissionInfo.PROTECTION_DANGEROUS) return 0;
+            if (base == android.content.pm.PermissionInfo.PROTECTION_SIGNATURE
+                    || base == android.content.pm.PermissionInfo.PROTECTION_SIGNATURE_OR_SYSTEM) return 1;
+            return 2;
+        } catch (Throwable t) {
+            return 3;
+        }
+    }
+
+    /** 把组件索取的权限按 危险 > 签名 > 普通 排序成多行文字 */
+    private String buildPermText(String pkg, PackageManager pm) {
+        String[] perms;
+        try {
+            android.content.pm.PackageInfo pi = pm.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS);
+            perms = pi.requestedPermissions;
+        } catch (Throwable t) {
+            return "";
+        }
+        if (perms == null || perms.length == 0) return "";
+        final String[] names = new String[perms.length];
+        final int[] ranks = new int[perms.length];
+        int[] counts = new int[4];
+        for (int i = 0; i < perms.length; i++) {
+            names[i] = perms[i];
+            ranks[i] = permRank(perms[i], pm);
+            counts[ranks[i]]++;
+        }
+        Integer[] idx = new Integer[perms.length];
+        for (int i = 0; i < idx.length; i++) idx[i] = i;
+        java.util.Arrays.sort(idx, new java.util.Comparator<Integer>() {
+            @Override public int compare(Integer a, Integer b) {
+                if (ranks[a] != ranks[b]) return ranks[a] - ranks[b];
+                return names[a].compareToIgnoreCase(names[b]);
+            }
+        });
+        String[] cat = {"危险", "签名", "普通", "未知"};
+        StringBuilder sb = new StringBuilder("权限（" + perms.length + "）：危险 " + counts[0]
+                + " · 签名 " + counts[1] + " · 普通 " + counts[2]);
+        if (counts[3] > 0) sb.append(" · 未知 ").append(counts[3]);
+        for (int i = 0; i < idx.length; i++) {
+            int k = idx[i];
+            String pn = names[k];
+            if (pn.startsWith("android.permission.")) pn = pn.substring("android.permission.".length());
+            sb.append("\n[").append(cat[ranks[k]]).append("] ").append(pn);
+        }
+        return sb.toString();
+    }
+
+    private void confirmSysComp(String title, final String cmd, final String doneMsg) {
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(cmd)
+                .setPositiveButton("执行", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface dlg, int w) {
+                        shellAsync(cmd, doneMsg);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void addFlagCard(LinearLayout host, final Flag f) {
